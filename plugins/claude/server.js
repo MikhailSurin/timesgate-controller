@@ -22,6 +22,24 @@ module.exports = tg => {
     if (opts.rainbow) tg.device.edgeRainbow(2 * 60 * 1000);
   }
 
+  // A short, screen-safe label for the tool being run: never a full command line (it can hold secrets),
+  // only Claude's own description of a command, a file name, a search pattern or a host.
+  function toolLabel(ev) {
+    const n = String(ev.tool_name || ''), i = ev.tool_input || {};
+    const base = p => String(p || '').split(/[\\/]/).filter(Boolean).pop() || '';
+    let name = n, detail = '';
+    if (n.startsWith('mcp__')) { const parts = n.split('__'); name = parts.slice(2).join('__') || parts[1]; }
+    switch (n) {
+      case 'Bash': case 'PowerShell': detail = i.description || String(i.command || '').trim().split(/\s+/)[0]; break;
+      case 'Read': case 'Edit': case 'Write': case 'MultiEdit': case 'NotebookEdit': detail = base(i.file_path || i.notebook_path); break;
+      case 'Grep': case 'Glob': detail = i.pattern; break;
+      case 'WebFetch': try { detail = new URL(i.url).hostname; } catch {} break;
+      case 'Agent': case 'Task': detail = i.description; break;
+      case 'Skill': detail = i.skill; break;
+    }
+    return { name: name.slice(0, 40), detail: String(detail || '').replace(/\s+/g, ' ').slice(0, 80) };
+  }
+
   function hookEvent(ev) {
     const id = ev.session_id;
     if (!id) return;
@@ -29,15 +47,21 @@ module.exports = tg => {
     const s = claude.sessions[id] || (claude.sessions[id] = { id, state: 'idle' });
     if (ev.cwd) s.cwd = ev.cwd;
     if (ev.session_title) s.title = ev.session_title;
-    const prev = s.state;
+    const prev = s.state, now = Date.now();
+    // The current task runs from your prompt to the end of Claude's turn (taskStart); `took` is how long the last one ran.
+    const finish = () => { if (s.taskStart) s.took = now - s.taskStart; s.taskStart = null; s.tool = null; };
     switch (ev.hook_event_name) {
       case 'SessionStart': s.state = 'idle'; break;
-      case 'UserPromptSubmit': case 'PostToolUse': s.state = 'working'; break;
-      // Claude asking a multiple-choice question or for plan approval (PreToolUse hook matched to these tools).
-      case 'PreToolUse': if (/^(AskUserQuestion|ExitPlanMode)$/.test(ev.tool_name || '')) s.state = 'question'; break;
+      case 'UserPromptSubmit': s.state = 'working'; s.taskStart = now; s.took = null; s.tool = null; break;
+      case 'PostToolUse': s.state = 'working'; break;
+      // Claude asking a multiple-choice question or for plan approval; any other tool is the one now running.
+      case 'PreToolUse':
+        if (/^(AskUserQuestion|ExitPlanMode)$/.test(ev.tool_name || '')) s.state = 'question';
+        else { s.state = 'working'; s.tool = toolLabel(ev); }
+        break;
       // Finished its turn — your move. If the reply ends by asking something, it's waiting on an answer.
-      case 'Stop': s.state = endsWithQuestion(ev.last_assistant_message) ? 'question' : 'done'; break;
-      case 'StopFailure': s.state = 'error'; break;
+      case 'Stop': s.state = endsWithQuestion(ev.last_assistant_message) ? 'question' : 'done'; finish(); break;
+      case 'StopFailure': s.state = 'error'; finish(); break;
       case 'Notification': {
         const t = ev.notification_type;
         if (t === 'permission_prompt') s.state = 'permission';
@@ -46,7 +70,9 @@ module.exports = tg => {
         break;
       }
     }
-    s.updated = Date.now();
+    // Working on a task the controller didn't see start (it was restarted mid-task): count from now.
+    if (s.state === 'working' && !s.taskStart) s.taskStart = now;
+    s.updated = now;
     if (s.state !== prev) s.since = s.updated;
     claude.seq++;
     if (s.state !== prev && (s.state === 'question' || s.state === 'permission')) alert();
@@ -57,8 +83,8 @@ module.exports = tg => {
     const now = Date.now();
     for (const [id, s] of Object.entries(claude.sessions)) if (now - s.updated > SESSION_MAX_AGE) delete claude.sessions[id];
     const sessions = Object.values(claude.sessions).sort((a, b) => b.updated - a.updated)
-      .map(({ id, state, cwd, title, since, updated }) => ({
-        id: id.slice(0, 8), state, since, updated,
+      .map(({ id, state, cwd, title, since, updated, tool, taskStart, took }) => ({
+        id: id.slice(0, 8), state, since, updated, tool: tool || null, taskStart: taskStart || null, took: took || null,
         name: title || (cwd && cwd.split(/[\\/]/).filter(Boolean).pop()) || 'session',
       }));
     return { seq: claude.seq, now, sessions, usage: claude.usage };

@@ -33,6 +33,22 @@ function clSpark(c, x, y, r, color, rot = 0) {
   }
   c.restore();
 }
+// Cut text to maxW with an ellipsis (no shrinking, unlike clText).
+function clFit(c, s, font, maxW) {
+  c.font = font;
+  if (c.measureText(s).width <= maxW) return s;
+  while (s.length > 1 && c.measureText(s + '…').width > maxW) s = s.slice(0, -1);
+  return s.trimEnd() + '…';
+}
+// Minutes-resolution durations, so the screens change at most once a minute: "<1m", "12m", "1h 05m".
+function clDur(ms) {
+  const m = Math.floor(Math.max(0, ms) / 60000);
+  if (m < 1) return '<1m';
+  return m < 60 ? m + 'm' : Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm';
+}
+const toolText = t => !t ? '' : t.detail ? `${t.name}: ${t.detail}` : t.name;
+// What a session's timer shows: the running task's time, or how long the last one took.
+const taskTime = (s, now) => s.state === 'working' && s.taskStart ? clDur(now - s.taskStart) : s.took ? clDur(s.took) : '';
 function clBg(c, color = '#0d0d0f') { c.fillStyle = color; c.fillRect(0, 0, 128, 128); }
 const clCanvas = draw => { const cv = makeCanvas(128, 128); draw(cv.getContext('2d')); return cv; };
 
@@ -53,8 +69,14 @@ function screenState(d) {
   const top = overall(d.sessions), st = CL_STATES[top?.state || 'idle'];
   const count = d.sessions.filter(s => s.state === top?.state).length;
   const sub = !top ? 'no sessions' : count > 1 ? `${count} sessions` : top.name;
-  const key = `state|${top?.state}|${sub}`;
+  // One session in the top state: also what it's running and its task time (several: see the list).
+  const one = top && count === 1;
+  const tool = one && top.state === 'working' ? toolText(top.tool) : '';
+  const time = one ? taskTime(top, d.now) : '';
+  const timeLine = !time ? '' : top.state === 'working' ? time : 'took ' + time;
+  const key = `state|${top?.state}|${sub}|${tool}|${timeLine}`;
   const animated = st.flash || top?.state === 'working';
+  const toolFont = '600 11px system-ui, "Segoe UI", sans-serif';
   const frames = Array.from({ length: animated ? CL_FRAMES : 1 }, (_, f) => clCanvas(c => {
     const t = f / CL_FRAMES;
     clBg(c);
@@ -63,10 +85,20 @@ function screenState(d) {
       c.lineWidth = 6; c.strokeRect(3, 3, 122, 122); c.globalAlpha = 1;
     }
     const rot = top?.state === 'working' ? t * Math.PI / 3 : 0;
-    const r = st.flash ? 26 * (0.92 + 0.08 * Math.sin(t * Math.PI * 2)) : 26;
-    clSpark(c, 64, 48, r, top?.state === 'idle' || !top ? '#6e6e73' : '#d97757', rot);
-    clText(c, st.label, 64, 98, 22, st.color, 800);
-    clText(c, sub, 64, 117, 12, '#b8b8bd', 500);
+    const color = top?.state === 'idle' || !top ? '#6e6e73' : '#d97757';
+    if (!tool && !timeLine) {  // nothing extra: the original roomy layout
+      const r = st.flash ? 26 * (0.92 + 0.08 * Math.sin(t * Math.PI * 2)) : 26;
+      clSpark(c, 64, 48, r, color, rot);
+      clText(c, st.label, 64, 98, 22, st.color, 800);
+      clText(c, sub, 64, 117, 12, '#b8b8bd', 500);
+      return;
+    }
+    const r = st.flash ? 18 * (0.92 + 0.08 * Math.sin(t * Math.PI * 2)) : 18;
+    clSpark(c, 64, 28, r, color, rot);
+    clText(c, st.label, 64, 66, 20, st.color, 800);
+    clText(c, sub, 64, 82, 11, '#b8b8bd', 500);
+    if (tool) { const s = clFit(c, tool, toolFont, 120); clText(c, s, 64, 100, 11, '#f2f2f5', 600); }
+    if (timeLine) clText(c, timeLine, 64, tool ? 120 : 104, tool ? 13 : 12, tool ? st.color : '#9a9aa0', 700);
   }));
   return { key, frames };
 }
@@ -117,16 +149,23 @@ function wrapLines(text, maxW, maxLines) {
   }
   return lines;
 }
-const blockHeight = lines => lines.length * SL.nameLine + SL.stateH + SL.gap;
+// A working session gets one more line: the tool it's running.
+const SL_TOOL_FONT = '500 10px system-ui, "Segoe UI", sans-serif', SL_TOOL_H = 11;
+const blockHeight = b => b.lines.length * SL.nameLine + SL.stateH + (b.tool ? SL_TOOL_H : 0) + SL.gap;
 
 // Fill screens 4 and 5 top to bottom with as many sessions as fit; the rest become "+N more".
-function packSessions(sessions) {
-  const blocks = sessions.map(s => ({ s, lines: wrapLines(s.name, SL.width, SL.maxLines) }));
+function packSessions(sessions, now) {
+  const blocks = sessions.map(s => {
+    const time = taskTime(s, now), st = CL_STATES[s.state] || CL_STATES.idle;
+    const tool = s.state === 'working' ? toolText(s.tool) : '';
+    return { s, lines: wrapLines(s.name, SL.width, SL.maxLines), stateLine: st.short + (time ? ' · ' + time : ''),
+             tool: tool && clFit(slCtx, tool, SL_TOOL_FONT, SL.width) };
+  });
   const pack = lastBottom => {
     const screens = [[], []];
     let scr = 0, y = SL.top;
     for (const b of blocks) {
-      const h = blockHeight(b.lines);
+      const h = blockHeight(b);
       if (y + h > (scr ? lastBottom : 126)) { if (scr === 1) break; scr = 1; y = 6; if (y + h > lastBottom) break; }
       screens[scr].push({ ...b, y }); y += h;
     }
@@ -137,7 +176,7 @@ function packSessions(sessions) {
 }
 
 function screenSessions(entries, heading, more) {
-  const key = 'list|' + heading + '|' + more + '|' + entries.map(e => e.s.name + ':' + e.s.state).join(',');
+  const key = 'list|' + heading + '|' + more + '|' + entries.map(e => [e.s.name, e.s.state, e.stateLine, e.tool].join(':')).join(',');
   const frame = clCanvas(c => {
     clBg(c);
     if (heading) clText(c, 'SESSIONS', 64, 16, 12, '#b8b8bd');
@@ -147,13 +186,14 @@ function screenSessions(entries, heading, more) {
       return;
     }
     c.textAlign = 'left'; c.textBaseline = 'top';
-    for (const { s, lines, y } of entries) {
+    for (const { s, lines, y, stateLine, tool } of entries) {
       const st = CL_STATES[s.state] || CL_STATES.idle;
       c.fillStyle = st.color; c.beginPath(); c.arc(8, y + 6, 4, 0, Math.PI * 2); c.fill();
       c.font = SL.nameFont; c.fillStyle = '#f2f2f5';
       lines.forEach((l, i) => c.fillText(l, SL.left, y + i * SL.nameLine));
       c.font = '600 10px system-ui, "Segoe UI", sans-serif'; c.fillStyle = st.color;
-      c.fillText(st.short, SL.left, y + lines.length * SL.nameLine);
+      c.fillText(stateLine, SL.left, y + lines.length * SL.nameLine);
+      if (tool) { c.font = SL_TOOL_FONT; c.fillStyle = '#9a9aa0'; c.fillText(tool, SL.left, y + lines.length * SL.nameLine + SL.stateH); }
     }
     if (more > 0) clText(c, `+${more} more`, 124, 124, 10, '#9a9aa0', 600, 'right');
   });
@@ -162,7 +202,7 @@ function screenSessions(entries, heading, more) {
 
 // [{ key, frames }] for screens 1-5.
 function renderClaude(d) {
-  const { screens, more } = packSessions(d.sessions);
+  const { screens, more } = packSessions(d.sessions, d.now || Date.now());
   return [screenState(d), screenUsage(d.usage?.five_hour, 'SESSION'), screenUsage(d.usage?.seven_day, 'WEEK'),
           screenSessions(screens[0], true, screens[1].length ? 0 : more), screenSessions(screens[1], false, more)];
 }
