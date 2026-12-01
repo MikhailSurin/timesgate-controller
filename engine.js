@@ -20,7 +20,9 @@ let host = null;  // plugin-host.js
 
 // Commands that change what the screens show.
 const SCREEN_CMD = /^(Draw\/|Device\/PlayGif$|Tools\/Set(Timer|StopWatch|ScoreBoard)$|Channel\/(Set5LcdChannelType|Set5LcdWholeClockId|SetClockSelectId|SetEqPosition)$)/;
-const isOk = r => !r.error && (r.error_code === 0 || r.error_code === undefined || r.error_code === 'DeviceToken is err');
+// Hardware 402 replies with ReturnCode instead of error_code.
+const isOk = r => !r.error && (r.error_code === 0 || r.error_code === undefined || r.error_code === 'DeviceToken is err')
+  && (r.ReturnCode === undefined || r.ReturnCode === 0);
 const EDGE_OFF = { Command: 'Channel/SetRGBInfo', SelectLightIndex: 1, Brightness: 100, OnOff: 0, Color: '#ff5500', ColorCycle: 0,
   LightList: [{ SelectEffect: 0 }, { SelectEffect: 0 }, { SelectEffect: 0 }] };
 
@@ -119,9 +121,13 @@ class Unit {
     const N = Math.max(...jobs.map(j => j.frames.length));
     for (let f = 0; f < N; f++) {
       const now = jobs.filter(j => f < j.frames.length);
-      const r = now.length === 1 ? await this.send(packet(now[0], f))
-        : await this.send({ Command: 'Draw/CommandList', CommandList: now.map(j => packet(j, f)) });
-      if (!isOk(r)) throw new Error('Device error: ' + JSON.stringify(r));
+      // Hardware 402 acknowledges Draw/CommandList but never runs it, so send its packets one by one.
+      const batches = now.length === 1 || this.hardware === 402 ? now.map(j => packet(j, f))
+        : [{ Command: 'Draw/CommandList', CommandList: now.map(j => packet(j, f)) }];
+      for (const b of batches) {
+        const r = await this.send(b);
+        if (!isOk(r)) throw new Error('Device error: ' + JSON.stringify(r));
+      }
     }
   }
 
