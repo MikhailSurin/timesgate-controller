@@ -1,12 +1,13 @@
 # Claude usage for the Times Gate (a Claude Code mod)
 
-`timesgate-usage` sends your Claude **session (5-hour) and weekly usage** to the TimesGate
-controller, for the Claude status plugin's screens. It's a Claude Code *mod* (a plugin of function
+`timesgate-usage` sends your Claude **session (5-hour) and weekly usage**, and each session's
+**context fill**, to the TimesGate controller, for the Claude status plugin's screens. It's a Claude Code *mod* (a plugin of function
 hooks), so it works wherever Claude Code runs it, **the desktop app included**. The older
 `claude-statusline.js` only runs in the terminal.
 
 Claude Code hands the mod your usage after each reply, and whenever a limit moves by a whole point;
-the mod POSTs it to the controller's `/api/claude/usage`. Nothing else is sent.
+the mod POSTs it to the controller's `/api/claude/usage`, with the session's id and context fill (its
+percentage and token counts). Nothing else is sent.
 
 ## Setting it up
 

@@ -239,8 +239,8 @@ all work without setup except:
   plugin's Read me), then add each server and its key in the Servers card from the computer running the controller.
 - **Claude status:** tell [Claude Code](https://claude.com/claude-code) to send its events to the
   controller. Add to `~/.claude/settings.json` on the same computer, one entry for each of
-  `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification`, `Stop`,
-  `StopFailure` and `SessionEnd`:
+  `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `SubagentStart`,
+  `Notification`, `Stop`, `StopFailure` and `SessionEnd` (no `matcher`: every tool call shows the tool it runs):
 
   ```json
   {

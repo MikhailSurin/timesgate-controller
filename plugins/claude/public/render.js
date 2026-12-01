@@ -1,7 +1,9 @@
 // Draws the Claude Code status screens. Shared by the page (previews) and the server (engine.js).
-//  Screen 1: overall state (the most urgent across sessions) with an animated Claude spark
-//  Screen 2: session (5-hour) usage      Screen 3: weekly (7-day) usage
-//  Screens 4-5: your sessions and what each is doing
+//  Screen 1: overall state (the most urgent across sessions) with an animated Claude spark, and what that
+//            session is running, asking you, or waiting for you to approve
+//  Screen 2: session (5-hour) usage, or the latest context fill on plans with no 5-hour window
+//  Screen 3: weekly (7-day) usage     Screen 4: your sessions, those waiting on you first
+//  Screen 5: today's totals (agent time, tasks, subagents, tool calls, sessions)
 // Needs a global makeCanvas(w, h).
 
 // `flash` marks states where Claude is waiting on an answer from you; only those pulse.
@@ -49,6 +51,11 @@ function clDur(ms) {
 const toolText = t => !t ? '' : t.detail ? `${t.name}: ${t.detail}` : t.name;
 // What a session's timer shows: the running task's time, or how long the last one took.
 const taskTime = (s, now) => s.state === 'working' && s.taskStart ? clDur(now - s.taskStart) : s.took ? clDur(s.took) : '';
+// How long a session's agent has worked in all: finished tasks plus the one running now.
+const totalWork = (s, now) => (s.workMs || 0) + (s.state === 'working' && s.taskStart ? now - s.taskStart : 0);
+// What a waiting session wants from you: its question (with how many answers it offers) or the action to approve.
+const askText = s => !s.ask ? '' : s.ask.text + (s.ask.options?.length ? ` (${s.ask.options.length} options)` : '');
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 function clBg(c, color = '#0d0d0f') { c.fillStyle = color; c.fillRect(0, 0, 128, 128); }
 const clCanvas = draw => { const cv = makeCanvas(128, 128); draw(cv.getContext('2d')); return cv; };
 
@@ -61,72 +68,12 @@ function resetText(epoch) {
   return 'resets ' + d.toLocaleDateString(undefined, { weekday: 'short' }) + ' ' + d.toLocaleTimeString(undefined, { hour: 'numeric' }).replace(' ', '').toLowerCase();
 }
 
-// ---------- screens ----------
-function overall(sessions) {
-  return sessions.reduce((best, s) => (CL_STATES[s.state]?.rank ?? 0) > (CL_STATES[best?.state]?.rank ?? -1) ? s : best, null);
-}
-function screenState(d) {
-  const top = overall(d.sessions), st = CL_STATES[top?.state || 'idle'];
-  const count = d.sessions.filter(s => s.state === top?.state).length;
-  const sub = !top ? 'no sessions' : count > 1 ? `${count} sessions` : top.name;
-  // One session in the top state: also what it's running and its task time (several: see the list).
-  const one = top && count === 1;
-  const tool = one && top.state === 'working' ? toolText(top.tool) : '';
-  const time = one ? taskTime(top, d.now) : '';
-  const timeLine = !time ? '' : top.state === 'working' ? time : 'took ' + time;
-  const key = `state|${top?.state}|${sub}|${tool}|${timeLine}`;
-  const animated = st.flash || top?.state === 'working';
-  const toolFont = '600 11px system-ui, "Segoe UI", sans-serif';
-  const frames = Array.from({ length: animated ? CL_FRAMES : 1 }, (_, f) => clCanvas(c => {
-    const t = f / CL_FRAMES;
-    clBg(c);
-    if (st.flash) {  // pulsing ring: Claude is waiting on an answer from you
-      c.strokeStyle = st.color; c.globalAlpha = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * Math.PI * 2));
-      c.lineWidth = 6; c.strokeRect(3, 3, 122, 122); c.globalAlpha = 1;
-    }
-    const rot = top?.state === 'working' ? t * Math.PI / 3 : 0;
-    const color = top?.state === 'idle' || !top ? '#6e6e73' : '#d97757';
-    if (!tool && !timeLine) {  // nothing extra: the original roomy layout
-      const r = st.flash ? 26 * (0.92 + 0.08 * Math.sin(t * Math.PI * 2)) : 26;
-      clSpark(c, 64, 48, r, color, rot);
-      clText(c, st.label, 64, 98, 22, st.color, 800);
-      clText(c, sub, 64, 117, 12, '#b8b8bd', 500);
-      return;
-    }
-    const r = st.flash ? 18 * (0.92 + 0.08 * Math.sin(t * Math.PI * 2)) : 18;
-    clSpark(c, 64, 28, r, color, rot);
-    clText(c, st.label, 64, 66, 20, st.color, 800);
-    clText(c, sub, 64, 82, 11, '#b8b8bd', 500);
-    if (tool) { const s = clFit(c, tool, toolFont, 120); clText(c, s, 64, 100, 11, '#f2f2f5', 600); }
-    if (timeLine) clText(c, timeLine, 64, tool ? 120 : 104, tool ? 13 : 12, tool ? st.color : '#9a9aa0', 700);
-  }));
-  return { key, frames };
-}
-function screenUsage(win, title) {
-  const used = win ? Math.round(win.used) : null;
-  const reset = win ? resetText(win.resets_at) : 'no data yet';
-  const key = `usage|${title}|${used}|${reset}`;
-  const color = used == null ? '#6e6e73' : used >= 80 ? '#ff453a' : used >= 50 ? '#ffb020' : '#30d158';
-  const frame = clCanvas(c => {
-    clBg(c);
-    clText(c, title, 64, 16, 12, '#b8b8bd', 700);
-    const cx = 64, cy = 64, rr = 36, a0 = Math.PI * 0.75, sweep = Math.PI * 1.5;
-    c.lineCap = 'round'; c.lineWidth = 10;
-    c.strokeStyle = '#2a2a2e'; c.beginPath(); c.arc(cx, cy, rr, a0, a0 + sweep); c.stroke();
-    if (used != null) { c.strokeStyle = color; c.beginPath(); c.arc(cx, cy, rr, a0, a0 + sweep * Math.min(1, used / 100)); c.stroke(); }
-    clText(c, used == null ? '—' : used + '%', 64, 74, 26, '#fff', 800, 'center', 60);
-    clText(c, reset, 64, 120, 11, '#9a9aa0', 500);
-  });
-  return { key, frames: [frame] };
-}
-// Session list layout: each entry is a coloured dot, the name word-wrapped (up to 2 lines) and its state.
-const SL = { nameFont: '700 11px system-ui, "Segoe UI", sans-serif', nameLine: 12, stateH: 11, gap: 4,
-             left: 16, width: 110, maxLines: 2, top: 24 };
+const FONT = (weight, size) => `${weight} ${size}px system-ui, "Segoe UI", sans-serif`;
 const slCtx = makeCanvas(1, 1).getContext('2d');
 
 // Break text into lines that fit maxW, splitting over-long words mid-word; ellipsis on the last line.
-function wrapLines(text, maxW, maxLines) {
-  slCtx.font = SL.nameFont;
+function wrapLines(text, maxW, maxLines, font) {
+  slCtx.font = font;
   const fits = s => slCtx.measureText(s).width <= maxW;
   const words = text.split(/(?<=[\s\-_/])/).map(w => w.replace(/\s+$/, ' '));
   const lines = [];
@@ -149,62 +96,154 @@ function wrapLines(text, maxW, maxLines) {
   }
   return lines;
 }
-// A working session gets one more line: the tool it's running.
-const SL_TOOL_FONT = '500 10px system-ui, "Segoe UI", sans-serif', SL_TOOL_H = 11;
-const blockHeight = b => b.lines.length * SL.nameLine + SL.stateH + (b.tool ? SL_TOOL_H : 0) + SL.gap;
 
-// Fill screens 4 and 5 top to bottom with as many sessions as fit; the rest become "+N more".
-function packSessions(sessions, now) {
-  const blocks = sessions.map(s => {
-    const time = taskTime(s, now), st = CL_STATES[s.state] || CL_STATES.idle;
-    const tool = s.state === 'working' ? toolText(s.tool) : '';
-    return { s, lines: wrapLines(s.name, SL.width, SL.maxLines), stateLine: st.short + (time ? ' · ' + time : ''),
-             tool: tool && clFit(slCtx, tool, SL_TOOL_FONT, SL.width) };
-  });
-  const pack = lastBottom => {
-    const screens = [[], []];
-    let scr = 0, y = SL.top;
-    for (const b of blocks) {
-      const h = blockHeight(b);
-      if (y + h > (scr ? lastBottom : 126)) { if (scr === 1) break; scr = 1; y = 6; if (y + h > lastBottom) break; }
-      screens[scr].push({ ...b, y }); y += h;
-    }
-    return { screens, more: sessions.length - screens[0].length - screens[1].length };
-  };
-  const full = pack(126);
-  return full.more > 0 ? pack(112) : full;  // leave room for the "+N more" line
+// ---------- screens ----------
+function overall(sessions) {
+  return sessions.reduce((best, s) => (CL_STATES[s.state]?.rank ?? 0) > (CL_STATES[best?.state]?.rank ?? -1) ? s : best, null);
 }
-
-function screenSessions(entries, heading, more) {
-  const key = 'list|' + heading + '|' + more + '|' + entries.map(e => [e.s.name, e.s.state, e.stateLine, e.tool].join(':')).join(',');
-  const frame = clCanvas(c => {
+function screenState(d) {
+  const top = overall(d.sessions), st = CL_STATES[top?.state || 'idle'];
+  const count = d.sessions.filter(s => s.state === top?.state).length;
+  const sub = !top ? 'no sessions' : count > 1 ? `${count} sessions` : top.name;
+  // One session in the top state: also what it's running, asking or waiting to have approved, and its task time.
+  const one = top && count === 1;
+  const ask = one && st.flash ? askText(top) : '';
+  const tool = one && top.state === 'working' ? toolText(top.tool) : '';
+  const time = one && !st.flash ? taskTime(top, d.now) : '';
+  const timeLine = !time ? '' : top.state === 'working' ? time : 'took ' + time;
+  const textFont = FONT(600, 11);
+  const askLines = ask ? wrapLines(ask, 118, 3, textFont) : [];
+  const key = `state|${top?.state}|${sub}|${tool}|${timeLine}|${ask}`;
+  const animated = st.flash || top?.state === 'working';
+  const frames = Array.from({ length: animated ? CL_FRAMES : 1 }, (_, f) => clCanvas(c => {
+    const t = f / CL_FRAMES, pulse = 0.92 + 0.08 * Math.sin(t * Math.PI * 2);
     clBg(c);
-    if (heading) clText(c, 'SESSIONS', 64, 16, 12, '#b8b8bd');
-    if (!entries.length) {
-      if (heading) clText(c, 'none yet', 64, 70, 13, '#6e6e73', 500);
-      else { clSpark(c, 64, 52, 22, '#d97757'); clText(c, 'Claude Code', 64, 102, 14, '#d0d0d4', 700); }
+    if (st.flash) {  // pulsing ring: Claude is waiting on an answer from you
+      c.strokeStyle = st.color; c.globalAlpha = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * Math.PI * 2));
+      c.lineWidth = 6; c.strokeRect(3, 3, 122, 122); c.globalAlpha = 1;
+    }
+    const rot = top?.state === 'working' ? t * Math.PI / 3 : 0;
+    const color = top?.state === 'idle' || !top ? '#6e6e73' : '#d97757';
+    if (askLines.length) {  // the question or the action, as much of it as fits in three lines
+      clSpark(c, 64, 24, 15 * pulse, color);
+      clText(c, st.label, 64, 57, 19, st.color, 800);
+      clText(c, sub, 64, 72, 10, '#b8b8bd', 500);
+      c.font = textFont; c.fillStyle = '#f2f2f5'; c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+      askLines.forEach((l, i) => c.fillText(l, 64, 92 + i * 13));
       return;
     }
-    c.textAlign = 'left'; c.textBaseline = 'top';
-    for (const { s, lines, y, stateLine, tool } of entries) {
-      const st = CL_STATES[s.state] || CL_STATES.idle;
-      c.fillStyle = st.color; c.beginPath(); c.arc(8, y + 6, 4, 0, Math.PI * 2); c.fill();
-      c.font = SL.nameFont; c.fillStyle = '#f2f2f5';
-      lines.forEach((l, i) => c.fillText(l, SL.left, y + i * SL.nameLine));
-      c.font = '600 10px system-ui, "Segoe UI", sans-serif'; c.fillStyle = st.color;
-      c.fillText(stateLine, SL.left, y + lines.length * SL.nameLine);
-      if (tool) { c.font = SL_TOOL_FONT; c.fillStyle = '#9a9aa0'; c.fillText(tool, SL.left, y + lines.length * SL.nameLine + SL.stateH); }
+    if (!tool && !timeLine) {  // nothing extra: the original roomy layout
+      clSpark(c, 64, 48, st.flash ? 26 * pulse : 26, color, rot);
+      clText(c, st.label, 64, 98, 22, st.color, 800);
+      clText(c, sub, 64, 117, 12, '#b8b8bd', 500);
+      return;
     }
+    clSpark(c, 64, 28, 18, color, rot);
+    clText(c, st.label, 64, 66, 20, st.color, 800);
+    clText(c, sub, 64, 82, 11, '#b8b8bd', 500);
+    if (tool) clText(c, clFit(c, tool, textFont, 120), 64, 100, 11, '#f2f2f5', 600);
+    if (timeLine) clText(c, timeLine, 64, tool ? 120 : 104, tool ? 13 : 12, tool ? st.color : '#9a9aa0', 700);
+  }));
+  return { key, frames };
+}
+
+// A gauge: title, a 0-100 arc and a line under it.
+function screenGauge(title, used, bottom) {
+  used = used == null ? null : Math.round(used);
+  const key = `gauge|${title}|${used}|${bottom}`;
+  const color = used == null ? '#6e6e73' : used >= 80 ? '#ff453a' : used >= 50 ? '#ffb020' : '#30d158';
+  const frame = clCanvas(c => {
+    clBg(c);
+    clText(c, title, 64, 16, 12, '#b8b8bd', 700);
+    const cx = 64, cy = 64, rr = 36, a0 = Math.PI * 0.75, sweep = Math.PI * 1.5;
+    c.lineCap = 'round'; c.lineWidth = 10;
+    c.strokeStyle = '#2a2a2e'; c.beginPath(); c.arc(cx, cy, rr, a0, a0 + sweep); c.stroke();
+    if (used != null) { c.strokeStyle = color; c.beginPath(); c.arc(cx, cy, rr, a0, a0 + sweep * Math.min(1, used / 100)); c.stroke(); }
+    clText(c, used == null ? '—' : used + '%', 64, 74, 26, '#fff', 800, 'center', 60);
+    clText(c, clFit(c, bottom, FONT(500, 11), 120), 64, 120, 11, '#9a9aa0', 500);
+  });
+  return { key, frames: [frame] };
+}
+const screenUsage = (win, title) => screenGauge(title, win ? win.used : null, win ? resetText(win.resets_at) : 'no data yet');
+// Plans without a 5-hour window: the context fill of the session that reported last.
+function screenContext(d) {
+  const s = d.sessions.filter(s => typeof s.context?.percent === 'number').sort((a, b) => b.context.at - a.context.at)[0];
+  return screenGauge('CONTEXT', s ? s.context.percent : null, s ? s.name : 'no data yet');
+}
+
+// Session list (screen 4): a coloured dot, the name, the state with the session's total work time on the
+// right (Σ), and one more line: the tool, the question, the action to approve, or its counts.
+const SL = { nameFont: FONT(700, 11), stateFont: FONT(600, 10), detailFont: FONT(500, 10),
+             nameLine: 12, stateH: 11, detailH: 11, gap: 3, left: 16, right: 124, top: 4 };
+SL.width = SL.right - SL.left;
+SL.h = SL.nameLine + SL.stateH + SL.detailH + SL.gap;
+
+function listEntry(s, now) {
+  // The running task's time only; a finished one would read as "last active" beside the total.
+  const st = CL_STATES[s.state] || CL_STATES.idle, time = s.state === 'working' ? taskTime(s, now) : '';
+  const work = totalWork(s, now), total = work > 0 ? 'Σ ' + clDur(work) : '';
+  slCtx.font = SL.stateFont;
+  const totalW = total ? slCtx.measureText(total).width + 6 : 0;
+  const counts = [s.tasks && plural(s.tasks, 'task'), s.agents && plural(s.agents, 'agent'), s.tools && plural(s.tools, 'tool')].filter(Boolean).join(' · ');
+  const detail = st.flash ? askText(s) : s.state === 'working' ? toolText(s.tool) : counts;
+  return { s, st, total, name: clFit(slCtx, s.name, SL.nameFont, SL.width),
+           stateLine: clFit(slCtx, st.short + (time ? ' · ' + time : ''), SL.stateFont, SL.width - totalW),
+           detail: detail ? clFit(slCtx, detail, SL.detailFont, SL.width) : '', detailColor: st.flash ? st.color : '#9a9aa0' };
+}
+
+// Screen 4: the sessions waiting on you first, then the most recently active; the rest become "+N more".
+function screenSessions(d) {
+  const waiting = s => CL_STATES[s.state]?.flash ? 1 : 0;
+  const sorted = [...d.sessions].sort((a, b) => (waiting(b) - waiting(a)) || b.updated - a.updated);
+  const fits = Math.floor((126 - SL.top) / SL.h);
+  const shown = sorted.length > fits ? fits - 1 : sorted.length;  // keep room for "+N more"
+  const entries = sorted.slice(0, shown).map(s => listEntry(s, d.now));
+  const more = sorted.length - entries.length;
+  const key = 'list|' + more + '|' + entries.map(e => [e.name, e.s.state, e.stateLine, e.total, e.detail].join(':')).join(',');
+  const frame = clCanvas(c => {
+    clBg(c);
+    if (!entries.length) { clText(c, 'SESSIONS', 64, 16, 12, '#b8b8bd'); clText(c, 'none yet', 64, 70, 13, '#6e6e73', 500); return; }
+    c.textBaseline = 'top';
+    entries.forEach((e, i) => {
+      const y = SL.top + i * SL.h;
+      c.fillStyle = e.st.color; c.beginPath(); c.arc(8, y + 6, 4, 0, Math.PI * 2); c.fill();
+      c.textAlign = 'left';
+      c.font = SL.nameFont; c.fillStyle = '#f2f2f5'; c.fillText(e.name, SL.left, y);
+      c.font = SL.stateFont; c.fillStyle = e.st.color; c.fillText(e.stateLine, SL.left, y + SL.nameLine);
+      if (e.total) { c.textAlign = 'right'; c.fillStyle = '#c8c8cd'; c.fillText(e.total, SL.right, y + SL.nameLine); c.textAlign = 'left'; }
+      if (e.detail) { c.font = SL.detailFont; c.fillStyle = e.detailColor; c.fillText(e.detail, SL.left, y + SL.nameLine + SL.stateH); }
+    });
     if (more > 0) clText(c, `+${more} more`, 124, 124, 10, '#9a9aa0', 600, 'right');
+  });
+  return { key, frames: [frame] };
+}
+
+// Screen 5: today's totals across every session (since midnight, or since the controller started).
+function screenToday(d) {
+  const t = d.today || {};
+  const running = d.sessions.reduce((sum, s) => sum + (s.state === 'working' && s.taskStart ? d.now - s.taskStart : 0), 0);
+  const rows = [['tasks', t.tasks || 0], ['subagents', t.agents || 0], ['tool calls', t.tools || 0], ['sessions', t.sessions || 0]];
+  const work = clDur((t.workMs || 0) + running);
+  const key = 'today|' + work + '|' + rows.map(r => r[1]).join(',');
+  const frame = clCanvas(c => {
+    clBg(c);
+    clText(c, 'TODAY', 64, 15, 12, '#b8b8bd', 700);
+    clText(c, work, 64, 42, 24, '#d97757', 800);
+    clText(c, 'agent time', 64, 55, 10, '#9a9aa0', 500);
+    rows.forEach(([label, n], i) => {
+      const y = 76 + i * 14;
+      clText(c, label, 10, y, 11, '#b8b8bd', 500, 'left');
+      clText(c, String(n), 118, y, 12, '#f2f2f5', 700, 'right');
+    });
   });
   return { key, frames: [frame] };
 }
 
 // [{ key, frames }] for screens 1-5.
 function renderClaude(d) {
-  const { screens, more } = packSessions(d.sessions, d.now || Date.now());
-  return [screenState(d), screenUsage(d.usage?.five_hour, 'SESSION'), screenUsage(d.usage?.seven_day, 'WEEK'),
-          screenSessions(screens[0], true, screens[1].length ? 0 : more), screenSessions(screens[1], false, more)];
+  d = { ...d, now: d.now || Date.now() };
+  return [screenState(d), d.usage?.five_hour ? screenUsage(d.usage.five_hour, 'SESSION') : screenContext(d),
+          screenUsage(d.usage?.seven_day, 'WEEK'), screenSessions(d), screenToday(d)];
 }
 
 if (typeof module === 'object') module.exports = { CL_STATES, CL_SPEED, renderClaude, resetText };
